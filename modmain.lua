@@ -406,20 +406,20 @@ local function ResolveBridgeTarget(picker, target_ent, right)
     return nil
 end
 
-local function CallWithBridgeTilePassable(position, fn)
+local function CallWithBridgeTilePassable(position, fn, ...)
     if not position or GLOBAL.next(BridgeManager.active_bridges) == nil then
-        return fn()
+        return fn(...)
     end
     local world = GLOBAL.GetWorld()
     local map = world and world.Map
     if not map or not BridgeManager.GetBridgeAtPoint(position.x, position.z, 0.25, BridgeManager.DECK_VISUAL_HALF_WIDTH, false) then
-        return fn()
+        return fn(...)
     end
 
     local map_mt = GLOBAL.getmetatable(map)
     local map_idx = map_mt and map_mt.__index
     if type(map_idx) ~= "table" or not map_idx.GetTileAtPoint then
-        return fn()
+        return fn(...)
     end
 
     local orig_get_tile = map_idx.GetTileAtPoint
@@ -434,7 +434,7 @@ local function CallWithBridgeTilePassable(position, fn)
         return t
     end
 
-    local ok, r1, r2 = GLOBAL.pcall(fn)
+    local ok, r1, r2 = GLOBAL.pcall(fn, ...)
     map_idx.GetTileAtPoint = orig_get_tile
     if not ok then
         GLOBAL.error(r1)
@@ -453,17 +453,13 @@ AddComponentPostInit("playeractionpicker", function(self)
     local old_get_click = proto.GetClickActions
     proto.GetClickActions = function(pself, target_ent, position, ...)
         local resolved_target = ResolveBridgeTarget(pself, target_ent, false)
-        return CallWithBridgeTilePassable(position, function()
-            return old_get_click(pself, resolved_target, position, ...)
-        end)
+        return CallWithBridgeTilePassable(position, old_get_click, pself, resolved_target, position, ...)
     end
 
     local old_get_right = proto.GetRightClickActions
     proto.GetRightClickActions = function(pself, target_ent, position, ...)
         local resolved_target = ResolveBridgeTarget(pself, target_ent, true)
-        return CallWithBridgeTilePassable(position, function()
-            return old_get_right(pself, resolved_target, position, ...)
-        end)
+        return CallWithBridgeTilePassable(position, old_get_right, pself, resolved_target, position, ...)
     end
 end)
 
@@ -514,9 +510,7 @@ AddComponentPostInit("playercontroller", function(self)
         if down and GLOBAL.next(BridgeManager.active_bridges) ~= nil then
             local wpos = GLOBAL.TheInput:GetWorldPosition()
             if wpos and BridgeManager.GetBridgeAtPoint(wpos.x, wpos.z, 0.25, BridgeManager.DECK_VISUAL_HALF_WIDTH, false) then
-                return CallWithBridgeTilePassable(wpos, function()
-                    return old_on_left_click(pcself, down, ...)
-                end)
+                return CallWithBridgeTilePassable(wpos, old_on_left_click, pcself, down, ...)
             end
         end
         return old_on_left_click(pcself, down, ...)

@@ -641,10 +641,12 @@ local function RestoreNormalPhysicsMask(ent)
                 end
             end
         else
-            local world_col = GetWorldCollision and GetWorldCollision() or COLLISION.WORLD
+            local get_world_col = rawget(_G, "GetWorldCollision")
+            local get_water_col = rawget(_G, "GetWaterCollision")
+            local world_col = get_world_col and get_world_col() or COLLISION.WORLD
             ent.Physics:CollidesWith(world_col)
-            if GetWaterCollision then
-                ent.Physics:CollidesWith(GetWaterCollision())
+            if get_water_col then
+                ent.Physics:CollidesWith(get_water_col())
             end
             ent.Physics:CollidesWith(COLLISION.OBSTACLES)
             ent.Physics:CollidesWith(COLLISION.CHARACTERS)
