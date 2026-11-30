@@ -265,9 +265,10 @@ local function SpawnRefundLootSafely(inst, worker)
     end
 
     local recipe = GetRecipe and GetRecipe("wooden_bridge") or nil
+    local loot_pct = (TUNING and TUNING.HAMMER_LOOT_PERCENT) or 0.5
     if recipe and recipe.ingredients then
         for _, ing in ipairs(recipe.ingredients) do
-            local refund_amt = math.max(1, math.floor((ing.amount or 1) * 0.5))
+            local refund_amt = math.max(1, math.ceil((ing.amount or 1) * loot_pct))
             for _ = 1, refund_amt do
                 local loot = SpawnPrefab(ing.type)
                 if loot then
