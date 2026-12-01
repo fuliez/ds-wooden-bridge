@@ -1,11 +1,12 @@
 -- ============================================================================
--- 跨水木桥 (Wooden Bridge)
+-- 跨水木桥与洞穴石桥 (Wooden & Stone Bridges)
 -- 适用于《饥荒：单机版》（本体 / 巨人国 / 海难 / 哈姆雷特，API Version 6）
 -- ============================================================================
 
 PrefabFiles =
 {
     "wooden_bridge",
+    "stone_bridge",
 }
 
 Assets =
@@ -15,9 +16,16 @@ Assets =
     Asset("IMAGE", "images/inventoryimages/wooden_bridge.tex"),
     Asset("ATLAS", "images/minimap/wooden_bridge_map.xml"),
     Asset("IMAGE", "images/minimap/wooden_bridge_map.tex"),
+
+    Asset("ANIM", "anim/stone_bridge.zip"),
+    Asset("ATLAS", "images/inventoryimages/stone_bridge.xml"),
+    Asset("IMAGE", "images/inventoryimages/stone_bridge.tex"),
+    Asset("ATLAS", "images/minimap/stone_bridge_map.xml"),
+    Asset("IMAGE", "images/minimap/stone_bridge_map.tex"),
 }
 
 AddMinimapAtlas("images/minimap/wooden_bridge_map.xml")
+AddMinimapAtlas("images/minimap/stone_bridge_map.xml")
 
 local GLOBAL = GLOBAL
 local STRINGS = GLOBAL.STRINGS
@@ -61,37 +69,48 @@ BridgeManager.monster_crossing = MONSTER_CROSSING
 -- ============================================================================
 
 STRINGS.NAMES.WOODEN_BRIDGE = "木桥"
-STRINGS.RECIPE_DESC.WOODEN_BRIDGE = "横跨狭窄水面，连通两岸陆地。"
+STRINGS.RECIPE_DESC.WOODEN_BRIDGE = "横跨地表狭窄水面，连通两岸陆地。"
+
+STRINGS.NAMES.STONE_BRIDGE = "石桥"
+STRINGS.RECIPE_DESC.STONE_BRIDGE = "以石砖砌成，横跨洞穴深渊与地表水面。"
 
 if STRINGS.CHARACTERS then
     if STRINGS.CHARACTERS.GENERIC and STRINGS.CHARACTERS.GENERIC.DESCRIBE then
         STRINGS.CHARACTERS.GENERIC.DESCRIBE.WOODEN_BRIDGE = "结构扎实的木桥，再也不用绕远路过河了。"
+        STRINGS.CHARACTERS.GENERIC.DESCRIBE.STONE_BRIDGE = "坚固的石砖拱桥，就算悬在洞穴深渊之上也稳如磐石。"
     end
     if STRINGS.CHARACTERS.WILLOW and STRINGS.CHARACTERS.WILLOW.DESCRIBE then
         STRINGS.CHARACTERS.WILLOW.DESCRIBE.WOODEN_BRIDGE = "居然烧不着？好吧，至少不用游过去了。"
+        STRINGS.CHARACTERS.WILLOW.DESCRIBE.STONE_BRIDGE = "全是冰凉的石头，一点也点不着，不过过沟倒是挺方便。"
     end
     if STRINGS.CHARACTERS.WOLFGANG and STRINGS.CHARACTERS.WOLFGANG.DESCRIBE then
         STRINGS.CHARACTERS.WOLFGANG.DESCRIBE.WOODEN_BRIDGE = "结实的木板桥，撑得住沃尔夫冈！"
+        STRINGS.CHARACTERS.WOLFGANG.DESCRIBE.STONE_BRIDGE = "石头造的大桥！比沃尔夫冈的肌肉还硬朗！"
     end
     if STRINGS.CHARACTERS.WENDY and STRINGS.CHARACTERS.WENDY.DESCRIBE then
         STRINGS.CHARACTERS.WENDY.DESCRIBE.WOODEN_BRIDGE = "跨越暗流的一道短暂羁绊。"
+        STRINGS.CHARACTERS.WENDY.DESCRIBE.STONE_BRIDGE = "悬于无尽深渊之上的冰冷石径。"
     end
     if STRINGS.CHARACTERS.WX78 and STRINGS.CHARACTERS.WX78.DESCRIBE then
         STRINGS.CHARACTERS.WX78.DESCRIBE.WOODEN_BRIDGE = "高效规避水体短路的陆路延伸模块。"
+        STRINGS.CHARACTERS.WX78.DESCRIBE.STONE_BRIDGE = "高强度石质跨渊通行模块，抗震等级优秀。"
     end
     if STRINGS.CHARACTERS.WICKERBOTTOM and STRINGS.CHARACTERS.WICKERBOTTOM.DESCRIBE then
         STRINGS.CHARACTERS.WICKERBOTTOM.DESCRIBE.WOODEN_BRIDGE = "简单而可靠的简支木梁桥，大幅缩短了通行路径。"
+        STRINGS.CHARACTERS.WICKERBOTTOM.DESCRIBE.STONE_BRIDGE = "规整的石砌桥身，足以在地下岩层裂隙间长期承重。"
     end
     if STRINGS.CHARACTERS.WOODIE and STRINGS.CHARACTERS.WOODIE.DESCRIBE then
         STRINGS.CHARACTERS.WOODIE.DESCRIBE.WOODEN_BRIDGE = "上好的木材用在了正地方，对吧露西？"
+        STRINGS.CHARACTERS.WOODIE.DESCRIBE.STONE_BRIDGE = "露西啃不动这玩意，但在洞穴里确实比木头耐用。"
     end
     if STRINGS.CHARACTERS.WAXWELL and STRINGS.CHARACTERS.WAXWELL.DESCRIBE then
         STRINGS.CHARACTERS.WAXWELL.DESCRIBE.WOODEN_BRIDGE = "总算让这片荒野有了几分体面的秩序。"
+        STRINGS.CHARACTERS.WAXWELL.DESCRIBE.STONE_BRIDGE = "这般石砌工艺，倒有几分远古遗迹昔日的风范。"
     end
 end
 
 -- ============================================================================
--- 3. 注册「建筑」栏配方（自动适配本体/巨人国与海难/哈姆雷特参数差异）
+-- 3. 注册「建筑」栏配方（木桥 + 石桥，自动适配全 DLC Recipe 参数差异）
 -- ============================================================================
 
 local function ResolveTechLevel(cfg)
@@ -103,7 +122,7 @@ local function ResolveTechLevel(cfg)
     return TECH.SCIENCE_TWO
 end
 
-local function ResolveIngredients(cfg)
+local function ResolveWoodIngredients(cfg)
     if cfg == "light" then
         return { Ingredient("boards", 2), Ingredient("rope", 1) }
     elseif cfg == "heavy" then
@@ -112,57 +131,87 @@ local function ResolveIngredients(cfg)
     return { Ingredient("boards", 4), Ingredient("rope", 2) }
 end
 
-local bridge_ingredients = ResolveIngredients(RECIPE_COST_CFG)
+local function ResolveStoneIngredients(cfg)
+    if cfg == "light" then
+        return { Ingredient("cutstone", 3) }
+    elseif cfg == "heavy" then
+        return { Ingredient("cutstone", 8), Ingredient("rope", 2) }
+    end
+    return { Ingredient("cutstone", 6) }
+end
+
+local function RegisterBridgeRecipe(name, ingredients, tech, placer_name, atlas_rel, image_name)
+    local inv_atlas = GLOBAL.resolvefilepath(atlas_rel)
+    local recipe_game_type = GLOBAL.rawget(GLOBAL, "RECIPE_GAME_TYPE")
+    local rec = nil
+
+    if recipe_game_type ~= nil then
+        -- 海难 / 哈姆雷特（含勾选了兼容海难/哈姆雷特的巨人国存档）：第 5 参数为 game_type，第 6 参数为 placer
+        rec = GLOBAL.Recipe(
+            name,
+            ingredients,
+            RECIPETABS.TOWN,
+            tech,
+            recipe_game_type.COMMON,
+            placer_name,
+            1.0
+        )
+    else
+        -- 纯本体 / 纯巨人国存档：第 5 参数直接为 placer
+        rec = GLOBAL.Recipe(
+            name,
+            ingredients,
+            RECIPETABS.TOWN,
+            tech,
+            placer_name,
+            1.0
+        )
+    end
+
+    rec.distance = 2.2
+    rec.atlas = inv_atlas
+    rec.image = image_name
+
+    local common_recipes = GLOBAL.rawget(GLOBAL, "Common_Recipes")
+    if type(common_recipes) == "table" and common_recipes[name] then
+        common_recipes[name].atlas = inv_atlas
+        common_recipes[name].image = image_name
+        common_recipes[name].distance = 2.2
+    end
+    return rec
+end
+
 local bridge_tech = ResolveTechLevel(TECH_LEVEL_CFG)
-local inv_atlas = GLOBAL.resolvefilepath("images/inventoryimages/wooden_bridge.xml")
 
-local bridge_recipe = nil
-local recipe_game_type = GLOBAL.rawget(GLOBAL, "RECIPE_GAME_TYPE")
-if recipe_game_type ~= nil then
-    -- 海难 / 哈姆雷特（含勾选了兼容海难/哈姆雷特的巨人国存档）：第 5 参数为 game_type，第 6 参数为 placer
-    bridge_recipe = GLOBAL.Recipe(
-        "wooden_bridge",
-        bridge_ingredients,
-        RECIPETABS.TOWN,
-        bridge_tech,
-        recipe_game_type.COMMON,
-        "wooden_bridge_placer",
-        1.0
-    )
-    bridge_recipe.distance = 2.2
-else
-    -- 纯本体 / 纯巨人国存档：第 5 参数直接为 placer
-    bridge_recipe = GLOBAL.Recipe(
-        "wooden_bridge",
-        bridge_ingredients,
-        RECIPETABS.TOWN,
-        bridge_tech,
-        "wooden_bridge_placer",
-        1.0
-    )
-    bridge_recipe.distance = 2.2
-end
+RegisterBridgeRecipe(
+    "wooden_bridge",
+    ResolveWoodIngredients(RECIPE_COST_CFG),
+    bridge_tech,
+    "wooden_bridge_placer",
+    "images/inventoryimages/wooden_bridge.xml",
+    "wooden_bridge.tex"
+)
 
-bridge_recipe.atlas = inv_atlas
-bridge_recipe.image = "wooden_bridge.tex"
-
-local common_recipes = GLOBAL.rawget(GLOBAL, "Common_Recipes")
-if type(common_recipes) == "table" and common_recipes["wooden_bridge"] then
-    common_recipes["wooden_bridge"].atlas = inv_atlas
-    common_recipes["wooden_bridge"].image = "wooden_bridge.tex"
-    common_recipes["wooden_bridge"].distance = 2.2
-end
+RegisterBridgeRecipe(
+    "stone_bridge",
+    ResolveStoneIngredients(RECIPE_COST_CFG),
+    bridge_tech,
+    "stone_bridge_placer",
+    "images/inventoryimages/stone_bridge.xml",
+    "stone_bridge.tex"
+)
 
 -- ============================================================================
--- 4. Hook Builder：放行跨水建造判定，引导玩家走到近岸桥头动工并将桥精准落位河心
+-- 4. Hook Builder：放行跨水/跨渊建造判定，引导玩家走到近岸桥头动工并将桥精准落位
 -- ============================================================================
 
 AddComponentPostInit("builder", function(self)
     local function wrap_can_build_at_point(old_fn)
         return function(bself, pt, recipe, ...)
-            if recipe and recipe.name == "wooden_bridge" and pt then
+            if recipe and BridgeManager.IsBridgeRecipe(recipe.name) and pt then
                 local ppos = bself.inst and bself.inst:GetPosition() or nil
-                local span = BridgeManager.SolveSpan(pt.x, pt.z, ppos)
+                local mat = BridgeManager.GetBridgeMaterialForRecipe(recipe.name)
+                local span = BridgeManager.SolveSpan(pt.x, pt.z, ppos, mat)
                 return span ~= nil and span.valid == true
             end
             return old_fn(bself, pt, recipe, ...)
@@ -171,19 +220,23 @@ AddComponentPostInit("builder", function(self)
 
     local function wrap_make_recipe(old_fn)
         return function(bself, recipe, pt, rot, ...)
-            if recipe and recipe.name == "wooden_bridge" and not bself._wb_in_make_recipe then
+            if recipe and BridgeManager.IsBridgeRecipe(recipe.name) and not bself._wb_in_make_recipe then
                 local ppos = bself.inst and bself.inst:GetPosition() or nil
+                local mat = BridgeManager.GetBridgeMaterialForRecipe(recipe.name)
                 local span = BridgeManager.last_placer_span
-                if not span or not span.valid then
+                if not span or not span.valid or span.material ~= mat then
                     local check_pt = pt or ppos
                     if check_pt then
-                        span = BridgeManager.SolveSpan(check_pt.x, check_pt.z, ppos)
+                        span = BridgeManager.SolveSpan(check_pt.x, check_pt.z, ppos, mat)
+                    else
+                        span = nil
                     end
                 end
                 if not span or not span.valid then
                     return false
                 end
                 bself._wb_pending_span = span
+                bself._wb_pending_recname = recipe.name
                 local stand_pt = Vector3(span.build_x, 0, span.build_z)
                 bself._wb_in_make_recipe = true
                 local ok, res = GLOBAL.pcall(old_fn, bself, recipe, stand_pt, span.angle, ...)
@@ -208,16 +261,18 @@ AddComponentPostInit("builder", function(self)
 
         local old_do_build = proto.DoBuild
         proto.DoBuild = function(bself, recname, pt, rotation, ...)
-            if recname == "wooden_bridge" then
-                local span = bself._wb_pending_span
+            if BridgeManager.IsBridgeRecipe(recname) then
+                local mat = BridgeManager.GetBridgeMaterialForRecipe(recname)
+                local span = (bself._wb_pending_recname == recname) and bself._wb_pending_span or nil
                 bself._wb_pending_span = nil
+                bself._wb_pending_recname = nil
                 if (not span or not span.valid) and pt then
                     local ppos = bself.inst and bself.inst:GetPosition() or nil
-                    span = BridgeManager.SolveSpan(pt.x, pt.z, ppos)
+                    span = BridgeManager.SolveSpan(pt.x, pt.z, ppos, mat)
                 end
 
                 local function on_build_structure(inst, data)
-                    if data and data.item and data.item.prefab == "wooden_bridge" and span and data.item.ConfigureSpan then
+                    if data and data.item and data.item.prefab == recname and span and data.item.ConfigureSpan then
                         data.item:ConfigureSpan(span)
                     end
                 end
@@ -251,7 +306,8 @@ end)
 
 -- ============================================================================
 -- 5. Hook EntityScript:GetCurrentTileType
---    赋予桥面原版木板脚步声、GetIsOnWater()==false 以及桥面掉落物防沉海/防进云层保护
+--    木桥返回 WOODFLOOR (木板脚步声)，石桥返回 CHECKER (清脆石板脚步声)；
+--    同时拦截洞穴 WALL_* (>= UNDERGROUND) 与 IMPASSABLE/水域，防掉落物被 OnHitCloud 吞没
 -- ============================================================================
 
 local EntityScript = GLOBAL.EntityScript
@@ -261,23 +317,24 @@ if EntityScript and EntityScript.GetCurrentTileType and not EntityScript._wb_til
 
     EntityScript.GetCurrentTileType = function(self, x, y, z)
         local tile, tileinfo = old_get_current_tile_type(self, x, y, z)
-        if GLOBAL.next(BridgeManager.active_bridges) == nil then
+        if BridgeManager.active_count == 0 then
             return tile, tileinfo
         end
 
         local world = GLOBAL.GetWorld()
-        local is_water_or_void = (tile == nil)
-            or (tile == GROUND.IMPASSABLE)
-            or (world and world.Map and world.Map.IsWater and world.Map:IsWater(tile))
-
-        if is_water_or_void then
+        local map = world and world.Map
+        if BridgeManager.IsVoidOrWaterTile(map, tile) then
             local px, pz = x, z
             if (px == nil or pz == nil) and self.Transform then
                 local wx, _, wz = self.Transform:GetWorldPosition()
                 px, pz = wx, wz
             end
-            if px and pz and BridgeManager.GetBridgeAtPoint(px, pz, 0.25, BridgeManager.DECK_VISUAL_HALF_WIDTH, false) then
-                return GROUND.WOODFLOOR, GLOBAL.GetTileInfo(GROUND.WOODFLOOR)
+            if px and pz then
+                local b = BridgeManager.GetBridgeAtPoint(px, pz, 0.25, BridgeManager.DECK_VISUAL_HALF_WIDTH, false)
+                if b then
+                    local f_tile = b.footstep_tile or GROUND.WOODFLOOR
+                    return f_tile, GLOBAL.GetTileInfo(f_tile)
+                end
             end
         end
 
@@ -286,7 +343,7 @@ if EntityScript and EntityScript.GetCurrentTileType and not EntityScript._wb_til
 end
 
 -- ============================================================================
--- 6. Hook LocoMotor：局部海岸墙放行、桥面移速加成、跨河路点引导与岸上拆桥距离适配
+-- 6. Hook LocoMotor：局部海岸/深渊墙放行、桥面移速加成、跨障路点引导与岸上拆桥距离适配
 -- ============================================================================
 
 AddComponentPostInit("locomotor", function(self)
@@ -299,7 +356,10 @@ AddComponentPostInit("locomotor", function(self)
 
     local old_on_update = proto.OnUpdate
     proto.OnUpdate = function(lself, dt, ...)
-        BridgeManager.UpdateEntityBridgeState(lself.inst)
+        local inst = lself.inst
+        if inst then
+            BridgeManager.UpdateEntityBridgeState(inst)
+        end
         return old_on_update(lself, dt, ...)
     end
 
@@ -307,9 +367,9 @@ AddComponentPostInit("locomotor", function(self)
     if old_update_ground_speed then
         proto.UpdateGroundSpeedMultiplier = function(lself, ...)
             old_update_ground_speed(lself, ...)
-            if BridgeManager.speed_mult ~= 1.0
+            if BridgeManager.awake_count > 0
+                and BridgeManager.speed_mult ~= 1.0
                 and not lself.wasoncreep
-                and GLOBAL.next(BridgeManager.awake_bridges) ~= nil
                 and lself.inst
                 and lself.inst.Transform
                 and (not lself.GetFasterOnRoad or lself:GetFasterOnRoad())
@@ -328,7 +388,7 @@ AddComponentPostInit("locomotor", function(self)
     local old_find_path = proto.FindPath
     if old_find_path then
         proto.FindPath = function(lself, ...)
-            if lself.dest and lself.dest:IsValid() and lself.inst and lself.inst.Transform and GLOBAL.next(BridgeManager.active_bridges) ~= nil then
+            if BridgeManager.active_count > 0 and lself.dest and lself.dest:IsValid() and lself.inst and lself.inst.Transform then
                 local x0, y0, z0 = lself.inst.Transform:GetWorldPosition()
                 local x1, y1, z1 = lself.dest:GetPoint()
                 local steps = BridgeManager.TryBuildBridgePath(lself.inst, Vector3(x0, y0 or 0, z0), Vector3(x1, y1 or 0, z1))
@@ -348,7 +408,7 @@ AddComponentPostInit("locomotor", function(self)
     local old_go_to_entity = proto.GoToEntity
     if old_go_to_entity then
         proto.GoToEntity = function(lself, target, bufferedaction, run, ...)
-            if target and target:HasTag("wooden_bridge") and bufferedaction and bufferedaction.action == ACTIONS.HAMMER then
+            if target and target:HasTag("bridge") and bufferedaction and bufferedaction.action == ACTIONS.HAMMER then
                 local b = BridgeManager.active_bridges[target]
                 if b then
                     bufferedaction.distance = math.max(bufferedaction.distance or 2.0, b.half_len + 0.85)
@@ -362,20 +422,20 @@ end)
 -- ============================================================================
 -- 7. Hook PlayerActionPicker：
 --    - 平时左键点击桥面走位/丢物品等同点击普通地面；
---    - 按住强制检视键(Alt)或手持锤子/分解法杖时精准选中整座木桥；
---    - 桥面覆盖的 IMPASSABLE 区域放行地面点击交互（如鼠标丢弃物品）。
+--    - 按住强制检视键(Alt)或手持锤子/分解法杖时精准选中整座桥梁；
+--    - 桥面覆盖的水域/深渊 (IMPASSABLE & WALL_*) 放行地面点击交互（如鼠标丢弃物品）。
 -- ============================================================================
 
 local function ResolveBridgeTarget(picker, target_ent, right)
     if not target_ent then
         return nil
     end
-    local root = target_ent._wb_root or (target_ent:HasTag("wooden_bridge") and target_ent or nil)
+    local root = target_ent._wb_root or (target_ent:HasTag("bridge") and target_ent or nil)
     if not root or not root:IsValid() then
         return target_ent
     end
 
-    -- 强制检视 (Alt) 时允许查看木桥
+    -- 强制检视 (Alt) 时允许查看桥梁
     if picker.ShouldForceInspect and picker:ShouldForceInspect() then
         return root
     end
@@ -384,7 +444,7 @@ local function ResolveBridgeTarget(picker, target_ent, right)
     local active_item = inv and inv:GetActiveItem() or nil
     local equip_hand = inv and inv:GetEquippedItem(GLOBAL.EQUIPSLOTS.HANDS) or nil
 
-    -- 手持或装备锤子 / 绿色分解法杖时选中木桥本体执行敲毁或分解
+    -- 手持或装备锤子 / 绿色分解法杖时选中桥梁本体执行敲毁或分解
     local function can_act_on_bridge(item)
         if not item or not item:IsValid() then
             return false
@@ -407,7 +467,7 @@ local function ResolveBridgeTarget(picker, target_ent, right)
 end
 
 local function CallWithBridgeTilePassable(position, fn, ...)
-    if not position or GLOBAL.next(BridgeManager.active_bridges) == nil then
+    if not position or BridgeManager.active_count == 0 then
         return fn(...)
     end
     local world = GLOBAL.GetWorld()
@@ -425,11 +485,11 @@ local function CallWithBridgeTilePassable(position, fn, ...)
     local orig_get_tile = map_idx.GetTileAtPoint
     map_idx.GetTileAtPoint = function(mself, px, py, pz, ...)
         local t = orig_get_tile(mself, px, py, pz, ...)
-        if (t == GROUND.IMPASSABLE or (mself.IsWater and mself:IsWater(t)))
-            and px and pz
-            and BridgeManager.GetBridgeAtPoint(px, pz, 0.25, BridgeManager.DECK_VISUAL_HALF_WIDTH, false)
-        then
-            return GROUND.WOODFLOOR
+        if BridgeManager.IsVoidOrWaterTile(mself, t) and px and pz then
+            local hit = BridgeManager.GetBridgeAtPoint(px, pz, 0.25, BridgeManager.DECK_VISUAL_HALF_WIDTH, false)
+            if hit then
+                return hit.footstep_tile or GROUND.WOODFLOOR
+            end
         end
         return t
     end
@@ -467,7 +527,6 @@ end)
 -- 8. 兼容海难/哈姆雷特底层环境下的 KeepOnLand 防拉回与掉落物物理保护
 -- ============================================================================
 
--- 仅当存档运行 DLC0002 / DLC0003 脚本树（存在 keeponland 组件）时挂载
 local has_keeponland = GLOBAL.pcall(GLOBAL.require, "components/keeponland")
 if has_keeponland then
     AddComponentPostInit("keeponland", function(self)
@@ -484,9 +543,9 @@ if has_keeponland then
                 if kself.inst._wb_on_bridge then
                     return
                 end
-                if GLOBAL.next(BridgeManager.awake_bridges) ~= nil and kself.inst.Transform then
+                if BridgeManager.awake_count > 0 and kself.inst.Transform then
                     local x, _, z = kself.inst.Transform:GetWorldPosition()
-                    if BridgeManager.GetBridgeAtPoint(x, z, 0.50, BridgeManager.DECK_VISUAL_HALF_WIDTH, false) then
+                    if BridgeManager.GetBridgeAtPoint(x, z, 0.50, BridgeManager.DECK_VISUAL_HALF_WIDTH, true) then
                         return
                     end
                 end
@@ -496,7 +555,7 @@ if has_keeponland then
     end)
 end
 
--- 兼容 DLC0002 / DLC0003 下 PlayerController:OnLeftClick 将水面点击截断在岸边的问题
+-- 兼容 DLC0002 / DLC0003 下 PlayerController:OnLeftClick 将水面/深渊点击截断在岸边的问题
 AddComponentPostInit("playercontroller", function(self)
     local mt = GLOBAL.getmetatable(self)
     local proto = mt and mt.__index
@@ -507,7 +566,7 @@ AddComponentPostInit("playercontroller", function(self)
 
     local old_on_left_click = proto.OnLeftClick
     proto.OnLeftClick = function(pcself, down, ...)
-        if down and GLOBAL.next(BridgeManager.active_bridges) ~= nil then
+        if down and BridgeManager.active_count > 0 then
             local wpos = GLOBAL.TheInput:GetWorldPosition()
             if wpos and BridgeManager.GetBridgeAtPoint(wpos.x, wpos.z, 0.25, BridgeManager.DECK_VISUAL_HALF_WIDTH, false) then
                 return CallWithBridgeTilePassable(wpos, old_on_left_click, pcself, down, ...)
@@ -528,7 +587,7 @@ AddComponentPostInit("inventoryitem", function(self)
     local old_on_dropped = proto.OnDropped
     proto.OnDropped = function(iself, ...)
         local ret = old_on_dropped(iself, ...)
-        if iself.inst and iself.inst:IsValid() and iself.inst.Transform and GLOBAL.next(BridgeManager.awake_bridges) ~= nil then
+        if BridgeManager.awake_count > 0 and iself.inst and iself.inst:IsValid() and iself.inst.Transform then
             local x, _, z = iself.inst.Transform:GetWorldPosition()
             BridgeManager.ProtectItemPhysicsOnBridge(iself.inst, x, z)
         end

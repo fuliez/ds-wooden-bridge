@@ -1,0 +1,6 @@
+<Atlas>
+    <Texture filename="stone_bridge_map.tex" />
+    <Elements>
+        <Element name="stone_bridge_map.tex" u1="0" u2="1" v1="0" v2="1" />
+    </Elements>
+</Atlas>
