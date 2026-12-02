@@ -347,6 +347,11 @@ end
 -- ============================================================================
 
 AddComponentPostInit("locomotor", function(self)
+    -- 统一挂载轻量运行时标签，供唤醒桥梁 FindEntities 在 C++ 层高效过滤移动实体（兼容全 DLC 含本体/RoG）
+    if self.inst then
+        self.inst:AddTag("_wb_mover")
+    end
+
     local mt = GLOBAL.getmetatable(self)
     local proto = mt and mt.__index
     if type(proto) ~= "table" or proto._wb_locomotor_hooked then
@@ -359,6 +364,9 @@ AddComponentPostInit("locomotor", function(self)
         local inst = lself.inst
         if inst then
             BridgeManager.UpdateEntityBridgeState(inst)
+        end
+        if lself.path and lself.path._wb_bridge and lself.path.steps and lself.path.currentstep < #lself.path.steps then
+            BridgeManager.AdvanceBridgePathStep(lself)
         end
         return old_on_update(lself, dt, ...)
     end
@@ -391,13 +399,16 @@ AddComponentPostInit("locomotor", function(self)
             if BridgeManager.active_count > 0 and lself.dest and lself.dest:IsValid() and lself.inst and lself.inst.Transform then
                 local x0, y0, z0 = lself.inst.Transform:GetWorldPosition()
                 local x1, y1, z1 = lself.dest:GetPoint()
-                local steps = BridgeManager.TryBuildBridgePath(lself.inst, Vector3(x0, y0 or 0, z0), Vector3(x1, y1 or 0, z1))
+                local steps, b_entry, align_lz = BridgeManager.TryBuildBridgePath(lself.inst, Vector3(x0, y0 or 0, z0), Vector3(x1, y1 or 0, z1))
                 if steps then
                     lself:KillPathSearch()
                     lself.path = {
                         steps = steps,
                         currentstep = 2,
+                        _wb_bridge = b_entry,
+                        _wb_align_lz = align_lz,
                     }
+                    lself.lastdesttile = nil
                     return
                 end
             end
@@ -594,6 +605,53 @@ AddComponentPostInit("inventoryitem", function(self)
         return ret
     end
 end)
+
+-- ============================================================================
+-- 9. 防止状态机在桥上重置岸线碰撞 + 为 RunAway/Wander 注入桥梁通道感知
+-- ============================================================================
+
+local orig_change_to_char_phys = GLOBAL.rawget(GLOBAL, "ChangeToCharacterPhysics")
+if type(orig_change_to_char_phys) == "function" and not GLOBAL.rawget(GLOBAL, "_wb_ctcp_hooked") then
+    GLOBAL.rawset(GLOBAL, "_wb_ctcp_hooked", true)
+    GLOBAL.rawset(GLOBAL, "ChangeToCharacterPhysics", function(inst, ...)
+        local ret = orig_change_to_char_phys(inst, ...)
+        if inst and inst._wb_on_bridge and inst:IsValid() then
+            BridgeManager.ReapplyBridgePhysicsMask(inst)
+        end
+        return ret
+    end)
+end
+
+local ok_ra = GLOBAL.pcall(GLOBAL.require, "behaviours/runaway")
+local RunAway = ok_ra and GLOBAL.rawget(GLOBAL, "RunAway") or nil
+if type(RunAway) == "table" and type(RunAway.GetRunAngle) == "function" and not RunAway._wb_hooked then
+    RunAway._wb_hooked = true
+    local old_get_run_angle = RunAway.GetRunAngle
+    RunAway.GetRunAngle = function(rself, pt, hp, ...)
+        if BridgeManager.awake_count > 0 and rself.inst and pt and hp then
+            local b_ang = BridgeManager.GetBridgeRunAwayAngle(rself.inst, pt, hp)
+            if b_ang ~= nil then
+                rself.avoid_angle = nil
+                rself.avoid_time = nil
+                return b_ang
+            end
+        end
+        return old_get_run_angle(rself, pt, hp, ...)
+    end
+end
+
+local ok_wd = GLOBAL.pcall(GLOBAL.require, "behaviours/wander")
+local Wander = ok_wd and GLOBAL.rawget(GLOBAL, "Wander") or nil
+if type(Wander) == "table" and type(Wander.PickNewDirection) == "function" and not Wander._wb_hooked then
+    Wander._wb_hooked = true
+    local old_pick = Wander.PickNewDirection
+    Wander.PickNewDirection = function(wself, ...)
+        if BridgeManager.awake_count > 0 and BridgeManager.TryBridgeWander(wself) then
+            return
+        end
+        return old_pick(wself, ...)
+    end
+end
 
 -- 读档时若玩家恰好站在桥面中央保存退出，首帧立即恢复桥面通行状态
 AddPlayerPostInit(function(player)

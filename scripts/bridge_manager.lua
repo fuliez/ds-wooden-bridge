@@ -7,10 +7,12 @@
 local BridgeManager = {}
 
 BridgeManager.MIN_WATER_SPAN = 1.5
-BridgeManager.SHORE_ANCHOR_INSET = 1.35     -- 两端伸入陆地的搭岸长度
-BridgeManager.CORRIDOR_HALF_WIDTH = 1.24    -- 桥面净通行半宽（总净宽约 2.48 单位）
-BridgeManager.CORRIDOR_END_PADDING = 0.45   -- 桥头陆地缓冲长度，确保提前解除空气墙
-BridgeManager.DECK_VISUAL_HALF_WIDTH = 1.48 -- 脚步声与地面物品判定半宽
+BridgeManager.SHORE_ANCHOR_INSET = 1.35          -- 两端伸入陆地的搭岸长度
+BridgeManager.CORRIDOR_HALF_WIDTH = 1.50         -- 桥面走廊放行半宽（与视觉桥面齐平，消除岸边盲区）
+BridgeManager.CORRIDOR_END_PADDING = 0.55        -- 桥头陆地基础缓冲长度（实际判定会叠加实体碰撞半径 R）
+BridgeManager.DECK_VISUAL_HALF_WIDTH = 1.52      -- 脚步声、防溺水与地面物品判定半宽
+BridgeManager.GUARDRAIL_INNER_HALF_WIDTH = 1.58  -- 隐形护栏内侧净半宽（玩家 R=0.5 居中 ±1.08；伏特羊/石虾 R=1.0 居中 ±0.58）
+BridgeManager.MAX_ENTITY_RADIUS = 1.20           -- 允许过桥的最大物理半径（放行伏特羊/石虾/大象等 R<=1.0，阻挡熊獾/座狼等超大型 Boss）
 
 -- 配置参数（由 modmain 注入）
 BridgeManager.max_water_span = 16
@@ -628,7 +630,8 @@ function BridgeManager.RegisterBridge(inst, data)
     local half_len = total_len * 0.5
     local material = data.material or (inst:HasTag("stone_bridge") and "stone" or "wood")
     local footstep_tile = (material == "stone") and GROUND.CHECKER or GROUND.WOODFLOOR
-    local aabb_r = half_len + BridgeManager.DECK_VISUAL_HALF_WIDTH + 1.0
+    -- 预留足够的外扩包围盒以容纳大半径动物（如伏特羊 R=1.0）提前进入桥头放行区与 RunAway 邻近检测
+    local aabb_r = half_len + 3.4
 
     local entry = {
         inst = inst,
@@ -646,7 +649,7 @@ function BridgeManager.RegisterBridge(inst, data)
         end_az = data.cz - uz * half_len,
         end_bx = data.cx + ux * half_len,
         end_bz = data.cz + uz * half_len,
-        bound_r_sq = (half_len + 2.5) * (half_len + 2.5),
+        bound_r_sq = (half_len + 3.4) * (half_len + 3.4),
         aabb_min_x = data.cx - aabb_r,
         aabb_max_x = data.cx + aabb_r,
         aabb_min_z = data.cz - aabb_r,
@@ -737,8 +740,23 @@ function BridgeManager.GetBridgeAtPoint(x, z, extra_len, extra_width, awake_only
 end
 
 -- ============================================================================
--- 4. 角色/生物过桥权限与海岸/深渊物理墙动态放行（零每帧闭包分配）
+-- 4. 角色/生物过桥权限、物理墙动态放行与唤醒桥低频巡检（零每帧闭包分配）
 -- ============================================================================
+
+local function GetEntityRadius(ent)
+    local phys = ent and ent.Physics
+    if phys and phys.GetRadius then
+        local r = phys:GetRadius()
+        if type(r) == "number" and r >= 0 then
+            return r
+        end
+    end
+    return 0.5
+end
+
+local function GetSafeAlignHalfWidth(ent_r)
+    return MAX(0.32, BridgeManager.GUARDRAIL_INNER_HALF_WIDTH - ent_r - 0.16)
+end
 
 function BridgeManager.CanEntityUseBridge(ent)
     if not ent or not ent:IsValid() then
@@ -750,7 +768,11 @@ function BridgeManager.CanEntityUseBridge(ent)
         end
         return true
     end
-    if ent:HasTag("flying") or ent:HasTag("aquatic") or ent:HasTag("ghost") then
+    if ent:HasTag("flying") or ent:HasTag("aquatic") or ent:HasTag("ghost") or ent:HasTag("wall") or ent:HasTag("structure") then
+        return false
+    end
+    -- 碰撞半径大于 1.20 的超大型 Boss（如熊獾 1.5、发条战车 1.5、座狼 2.0）保持物理护栏与岸线阻挡
+    if GetEntityRadius(ent) > BridgeManager.MAX_ENTITY_RADIUS then
         return false
     end
     if not BridgeManager.monster_crossing then
@@ -824,7 +846,7 @@ local function SafeGetCollisionMask(phys)
     return nil
 end
 
-local function ApplyBridgePhysicsMask(ent)
+local function ApplyBridgePhysicsMask(ent, force)
     local phys = ent.Physics
     if not phys then
         return
@@ -839,7 +861,7 @@ local function ApplyBridgePhysicsMask(ent)
         ent._wb_saved_mask = cur_mask
         ent._wb_on_bridge = true
         BridgeManager.tracked_entities[ent] = true
-    else
+    elseif not force then
         -- 若已在桥上且 StateGraph 未重置 LIMITS 位，直接零开销返回
         if cur_mask then
             local has_limit = false
@@ -882,6 +904,13 @@ local function ApplyBridgePhysicsMask(ent)
 
     if ent.components.locomotor then
         ent.components.locomotor.creep_check_timeout = 0
+    end
+end
+
+-- 当 StateGraph 在桥上调用 ChangeToCharacterPhysics 重置碰撞掩码时即时重剥 LIMITS 位
+function BridgeManager.ReapplyBridgePhysicsMask(ent)
+    if ent and ent._wb_on_bridge and ent:IsValid() and ent.Physics then
+        ApplyBridgePhysicsMask(ent, true)
     end
 end
 
@@ -968,32 +997,62 @@ function BridgeManager.UpdateEntityBridgeState(ent)
         return
     end
 
+    -- 桥头放行区动态叠加实体碰撞半径，确保伏特羊 (R=1.0) 等大体型生物在斜角岸线触墙前即解除 LIMITS
+    local ent_r = GetEntityRadius(ent)
+    local pad_x = BridgeManager.CORRIDOR_END_PADDING + ent_r
     local b = BridgeManager.GetBridgeAtPoint(
         x, z,
-        BridgeManager.CORRIDOR_END_PADDING,
+        pad_x,
         BridgeManager.CORRIDOR_HALF_WIDTH,
         not on_bridge
     )
 
     if b then
         ent._wb_last_bridge = b
-        ApplyBridgePhysicsMask(ent)
+        ApplyBridgePhysicsMask(ent, false)
     elseif on_bridge then
         -- 只有确认实体已经踏上真实陆地后才恢复空气墙，杜绝卡在岸线/崖壁外侧
         if BridgeManager.IsLandAt(x, z) then
             ent._wb_last_bridge = nil
             RestoreNormalPhysicsMask(ent)
         else
-            -- 万一被强外力击退挤出护栏边缘，将其安全拉回桥面中轴线内侧
+            -- 万一被强外力击退挤出护栏边缘，按实体半径将其安全拉回护栏内侧
             local lb = ent._wb_last_bridge
             if lb and lb.inst and lb.inst:IsValid() then
                 local dx, dz = x - lb.cx, z - lb.cz
                 local lx = MAX(-lb.half_len, MIN(lb.half_len, dx * lb.ux + dz * lb.uz))
-                local lz = MAX(-0.95, MIN(0.95, -dx * lb.uz + dz * lb.ux))
+                local max_lz = MAX(0.15, MIN(0.98, BridgeManager.GUARDRAIL_INNER_HALF_WIDTH - ent_r - 0.05))
+                local lz = MAX(-max_lz, MIN(max_lz, -dx * lb.uz + dz * lb.ux))
                 local safe_x = lb.cx + lb.ux * lx - lb.uz * lz
                 local safe_z = lb.cz + lb.uz * lx + lb.ux * lz
                 ent.Physics:Teleport(safe_x, 0, safe_z)
             end
+        end
+    end
+end
+
+-- 唤醒桥梁轻量巡检：覆盖推赶/凝视停步(FaceEntity)/睡眠/桥上下牛/读档等 LocoMotor 停转场景
+local BRIDGE_SCAN_MUST_TAGS = { "_wb_mover" }
+local BRIDGE_SCAN_EXCLUDE_TAGS = { "FX", "NOCLICK", "INLIMBO", "flying", "aquatic", "ghost" }
+
+function BridgeManager.ScanEntitiesNearBridge(inst)
+    local b = BridgeManager.active_bridges[inst]
+    if not b or not inst:IsValid() then
+        return
+    end
+    local ents = TheSim:FindEntities(b.cx, 0, b.cz, b.half_len + 3.2, BRIDGE_SCAN_MUST_TAGS, BRIDGE_SCAN_EXCLUDE_TAGS)
+    for i = 1, #ents do
+        local ent = ents[i]
+        if ent and ent:IsValid() then
+            BridgeManager.UpdateEntityBridgeState(ent)
+        end
+    end
+    -- 同步校验此前在桥上、LocoMotor 停转后被推回陆地的实体，及时恢复岸线碰撞
+    for ent in pairs(BridgeManager.tracked_entities) do
+        if not ent or not ent:IsValid() then
+            BridgeManager.tracked_entities[ent] = nil
+        elseif ent._wb_last_bridge == b then
+            BridgeManager.UpdateEntityBridgeState(ent)
         end
     end
 end
@@ -1050,7 +1109,7 @@ function BridgeManager.ProtectItemPhysicsOnBridge(item, x, z)
 end
 
 -- ============================================================================
--- 6. 跨桥智能路点路由（支持左键点对岸 & 切斯特/兔人/石虾/猪人等随从自动顺桥通行）
+-- 6. 跨桥智能路点路由 + RunAway/Wander 桥梁感知
 -- ============================================================================
 
 local function SegmentIntersectsGap(x0, z0, x1, z1)
@@ -1064,7 +1123,7 @@ local function SegmentIntersectsGap(x0, z0, x1, z1)
     if not map then
         return false
     end
-    local steps = MIN(40, MAX(2, CEIL(dist / 1.0)))
+    local steps = MIN(64, MAX(2, CEIL(dist / 0.75)))
     for i = 1, steps - 1 do
         local t = i / steps
         local tile = map:GetTileAtPoint(x0 + dx * t, 0, z0 + dz * t)
@@ -1073,6 +1132,60 @@ local function SegmentIntersectsGap(x0, z0, x1, z1)
         end
     end
     return false
+end
+
+-- 凹形河湾/弯曲海岸兜底：当起点到桥头直线擦碰局部水角时，尝试找一个单折陆地过渡点
+local ELBOW_OFFSETS = { 3.0, -3.0, 6.0, -6.0 }
+
+local function FindLandElbowPoint(x0, z0, tx, tz)
+    local dx, dz = tx - x0, tz - z0
+    local dist = SQRT(dx * dx + dz * dz)
+    if dist < 2.0 or dist > 42.0 then
+        return nil
+    end
+    local px, pz = -dz / dist, dx / dist
+    local mx, mz = 0.5 * (x0 + tx), 0.5 * (z0 + tz)
+    for i = 1, #ELBOW_OFFSETS do
+        local off = ELBOW_OFFSETS[i]
+        local ex, ez = mx + px * off, mz + pz * off
+        if BridgeManager.IsLandAt(ex, ez)
+            and not SegmentIntersectsGap(x0, z0, ex, ez)
+            and not SegmentIntersectsGap(ex, ez, tx, tz)
+        then
+            return ex, ez
+        end
+    end
+    return nil
+end
+
+function BridgeManager.AdvanceBridgePathStep(lself)
+    local path = lself.path
+    if not path or not path.steps or not path.currentstep or path.currentstep >= #path.steps then
+        return
+    end
+    local inst = lself.inst
+    if not inst or not inst.Transform then
+        return
+    end
+    local mx, _, mz = inst.Transform:GetWorldPosition()
+    while path.currentstep < #path.steps do
+        local step = path.steps[path.currentstep]
+        local dx = mx - step.x
+        local dz = mz - step.z
+        local thresh = step._wb_thresh or 0.55
+        if dx * dx + dz * dz <= thresh * thresh then
+            if step._wb_is_entry and path._wb_bridge then
+                local b = path._wb_bridge
+                local lz = ABS(-(mx - b.cx) * b.uz + (mz - b.cz) * b.ux)
+                if lz > (path._wb_align_lz or 0.50) then
+                    break
+                end
+            end
+            path.currentstep = path.currentstep + 1
+        else
+            break
+        end
+    end
 end
 
 function BridgeManager.TryBuildBridgePath(ent, p0, p1)
@@ -1085,36 +1198,90 @@ function BridgeManager.TryBuildBridgePath(ent, p0, p1)
 
     local x0, z0 = p0.x, p0.z
     local x1, z1 = p1.x, p1.z
+    local ent_r = GetEntityRadius(ent)
+    local align_lz = GetSafeAlignHalfWidth(ent_r)
 
     -- 情形 1：起点或终点本身就在某座桥梁桥面上
-    local b0 = BridgeManager.GetBridgeAtPoint(x0, z0, 0.35, BridgeManager.DECK_VISUAL_HALF_WIDTH, false)
-    local b1 = BridgeManager.GetBridgeAtPoint(x1, z1, 0.35, BridgeManager.DECK_VISUAL_HALF_WIDTH, false)
+    local b0 = BridgeManager.GetBridgeAtPoint(x0, z0, 0.35, BridgeManager.CORRIDOR_HALF_WIDTH, false)
+    local b1 = BridgeManager.GetBridgeAtPoint(x1, z1, 0.35, BridgeManager.CORRIDOR_HALF_WIDTH, false)
 
     if b0 and b0 == b1 then
+        local lx0 = (x0 - b0.cx) * b0.ux + (z0 - b0.cz) * b0.uz
+        local lz0 = -(x0 - b0.cx) * b0.uz + (z0 - b0.cz) * b0.ux
+        -- 若起点还在引桥边缘且未对正中轴，先向桥头中轴靠拢再进桥
+        if ABS(lz0) > align_lz and ABS(lx0) > b0.water_len * 0.5 then
+            local ax = (lx0 <= 0) and b0.end_ax or b0.end_bx
+            local az = (lx0 <= 0) and b0.end_az or b0.end_bz
+            return {
+                { x = x0, y = 0, z = z0 },
+                { x = ax, y = 0, z = az, _wb_is_entry = true, _wb_thresh = 0.60 },
+                { x = x1, y = 0, z = z1 },
+            }, b0, align_lz
+        end
         return {
             { x = x0, y = 0, z = z0 },
             { x = x1, y = 0, z = z1 },
-        }
+        }, b0, align_lz
     elseif b0 and not b1 then
         local da = (x1 - b0.end_ax) * (x1 - b0.end_ax) + (z1 - b0.end_az) * (z1 - b0.end_az)
         local db = (x1 - b0.end_bx) * (x1 - b0.end_bx) + (z1 - b0.end_bz) * (z1 - b0.end_bz)
-        local ex = (da <= db) and b0.end_ax or b0.end_bx
-        local ez = (da <= db) and b0.end_az or b0.end_bz
-        return {
-            { x = x0, y = 0, z = z0 },
-            { x = ex, y = 0, z = ez },
-            { x = x1, y = 0, z = z1 },
-        }
+        local dir = (db < da) and 1 or -1
+        local entry_x = (dir == 1) and b0.end_ax or b0.end_bx
+        local entry_z = (dir == 1) and b0.end_az or b0.end_bz
+        local exit_x = (dir == 1) and b0.end_bx or b0.end_ax
+        local exit_z = (dir == 1) and b0.end_bz or b0.end_az
+
+        local lx0 = (x0 - b0.cx) * b0.ux + (z0 - b0.cz) * b0.uz
+        local lz0 = -(x0 - b0.cx) * b0.uz + (z0 - b0.cz) * b0.ux
+        local s0 = lx0 * dir
+
+        -- 若已经抵达出口端且双脚踏在真实陆地上：不再往回拉向桥尾（根治 8Hz 追击出桥溜溜球抖动），交由下文/原版寻路直奔目标
+        if s0 >= b0.half_len - 0.65 and BridgeManager.IsLandAt(x0, z0) then
+            -- Fall through to Case 2 (in case another bridge lies ahead; otherwise returns nil for vanilla pathfinding)
+        elseif s0 < -b0.water_len * 0.5 and ABS(lz0) > align_lz then
+            -- 位于入桥引桥侧边尚未对正中轴：强制先对齐桥头再直穿对岸，杜绝斜切撞护栏
+            return {
+                { x = x0, y = 0, z = z0 },
+                { x = entry_x, y = 0, z = entry_z, _wb_is_entry = true, _wb_thresh = 0.60 },
+                { x = exit_x, y = 0, z = exit_z, _wb_thresh = 0.65 },
+                { x = x1, y = 0, z = z1 },
+            }, b0, align_lz
+        else
+            return {
+                { x = x0, y = 0, z = z0 },
+                { x = exit_x, y = 0, z = exit_z, _wb_thresh = 0.65 },
+                { x = x1, y = 0, z = z1 },
+            }, b0, align_lz
+        end
     elseif not b0 and b1 then
         local da = (x0 - b1.end_ax) * (x0 - b1.end_ax) + (z0 - b1.end_az) * (z0 - b1.end_az)
         local db = (x0 - b1.end_bx) * (x0 - b1.end_bx) + (z0 - b1.end_bz) * (z0 - b1.end_bz)
         local sx = (da <= db) and b1.end_ax or b1.end_bx
         local sz = (da <= db) and b1.end_az or b1.end_bz
+        local ex, ez = nil, nil
+        if SegmentIntersectsGap(x0, z0, sx, sz) then
+            -- 尝试另一端或弯曲海岸折点
+            local alt_x = (da <= db) and b1.end_bx or b1.end_ax
+            local alt_z = (da <= db) and b1.end_bz or b1.end_az
+            if not SegmentIntersectsGap(x0, z0, alt_x, alt_z) then
+                sx, sz = alt_x, alt_z
+            else
+                ex, ez = FindLandElbowPoint(x0, z0, sx, sz)
+            end
+        end
+        if ex and ez then
+            return {
+                { x = x0, y = 0, z = z0 },
+                { x = ex, y = 0, z = ez, _wb_thresh = 0.85 },
+                { x = sx, y = 0, z = sz, _wb_is_entry = true, _wb_thresh = 0.60 },
+                { x = x1, y = 0, z = z1 },
+            }, b1, align_lz
+        end
         return {
             { x = x0, y = 0, z = z0 },
-            { x = sx, y = 0, z = sz },
+            { x = sx, y = 0, z = sz, _wb_is_entry = true, _wb_thresh = 0.60 },
             { x = x1, y = 0, z = z1 },
-        }
+        }, b1, align_lz
     end
 
     -- 情形 2：起点与终点分处水面或深渊两侧，中间直线被阻断时搜索附近最优桥梁捷径
@@ -1128,6 +1295,7 @@ function BridgeManager.TryBuildBridgePath(ent, p0, p1)
     end
 
     local best_steps = nil
+    local best_bridge = nil
     local best_cost = HUGE
 
     for i = 1, active_count do
@@ -1141,26 +1309,59 @@ function BridgeManager.TryBuildBridgePath(ent, p0, p1)
             local cost1 = d0a + b.total_len + db1
             local cost2 = d0b + b.total_len + da1
 
+            local dir, entry_x, entry_z, exit_x, exit_z, d0_entry, base_cost
             if cost1 <= cost2 then
-                if d0a < 40.0 and cost1 < best_cost and cost1 < direct_dist * 3.0 + 16.0 then
-                    if not SegmentIntersectsGap(x0, z0, b.end_ax, b.end_az) then
-                        best_cost = cost1
-                        best_steps = {
-                            { x = x0, y = 0, z = z0 },
-                            { x = b.end_ax, y = 0, z = b.end_az },
-                            { x = b.end_bx, y = 0, z = b.end_bz },
-                            { x = x1, y = 0, z = z1 },
-                        }
+                dir = 1
+                entry_x, entry_z = b.end_ax, b.end_az
+                exit_x, exit_z = b.end_bx, b.end_bz
+                d0_entry = d0a
+                base_cost = cost1
+            else
+                dir = -1
+                entry_x, entry_z = b.end_bx, b.end_bz
+                exit_x, exit_z = b.end_ax, b.end_az
+                d0_entry = d0b
+                base_cost = cost2
+            end
+
+            if d0_entry < 45.0 and base_cost < best_cost and base_cost < direct_dist * 3.0 + 18.0 then
+                local elbow_x, elbow_z = nil, nil
+                local reachable = not SegmentIntersectsGap(x0, z0, entry_x, entry_z)
+                local effective_cost = base_cost
+                if not reachable then
+                    elbow_x, elbow_z = FindLandElbowPoint(x0, z0, entry_x, entry_z)
+                    if elbow_x and elbow_z then
+                        reachable = true
+                        effective_cost = base_cost + 2.0
                     end
                 end
-            else
-                if d0b < 40.0 and cost2 < best_cost and cost2 < direct_dist * 3.0 + 16.0 then
-                    if not SegmentIntersectsGap(x0, z0, b.end_bx, b.end_bz) then
-                        best_cost = cost2
+
+                if reachable and effective_cost < best_cost then
+                    local lx0 = (x0 - b.cx) * b.ux + (z0 - b.cz) * b.uz
+                    local lz0 = -(x0 - b.cx) * b.uz + (z0 - b.cz) * b.ux
+                    local s0 = lx0 * dir
+
+                    best_cost = effective_cost
+                    best_bridge = b
+                    if elbow_x and elbow_z then
                         best_steps = {
                             { x = x0, y = 0, z = z0 },
-                            { x = b.end_bx, y = 0, z = b.end_bz },
-                            { x = b.end_ax, y = 0, z = b.end_az },
+                            { x = elbow_x, y = 0, z = elbow_z, _wb_thresh = 0.85 },
+                            { x = entry_x, y = 0, z = entry_z, _wb_is_entry = true, _wb_thresh = 0.60 },
+                            { x = exit_x, y = 0, z = exit_z, _wb_thresh = 0.65 },
+                            { x = x1, y = 0, z = z1 },
+                        }
+                    elseif s0 >= -b.half_len - 0.55 and ABS(lz0) <= align_lz then
+                        best_steps = {
+                            { x = x0, y = 0, z = z0 },
+                            { x = exit_x, y = 0, z = exit_z, _wb_thresh = 0.65 },
+                            { x = x1, y = 0, z = z1 },
+                        }
+                    else
+                        best_steps = {
+                            { x = x0, y = 0, z = z0 },
+                            { x = entry_x, y = 0, z = entry_z, _wb_is_entry = true, _wb_thresh = 0.60 },
+                            { x = exit_x, y = 0, z = exit_z, _wb_thresh = 0.65 },
                             { x = x1, y = 0, z = z1 },
                         }
                     end
@@ -1169,7 +1370,154 @@ function BridgeManager.TryBuildBridgePath(ent, p0, p1)
         end
     end
 
-    return best_steps
+    if best_steps then
+        return best_steps, best_bridge, align_lz
+    end
+    return nil
+end
+
+-- 为 RunAway 逃跑行为提供桥梁通道方向（支持顺桥驱赶大象/火鸡/兔子/猪人等胆小动物过桥）
+function BridgeManager.GetBridgeRunAwayAngle(inst, pt, hp)
+    if awake_count == 0 or not pt or not hp or not BridgeManager.CanEntityUseBridge(inst) then
+        return nil
+    end
+    local x, z = pt.x, pt.z
+    if x < awake_min_x - 5.5 or x > awake_max_x + 5.5 or z < awake_min_z - 5.5 or z > awake_max_z + 5.5 then
+        return nil
+    end
+
+    local away_dx = x - hp.x
+    local away_dz = z - hp.z
+    local away_len = SQRT(away_dx * away_dx + away_dz * away_dz)
+    if away_len < 0.01 then
+        return nil
+    end
+    away_dx = away_dx / away_len
+    away_dz = away_dz / away_len
+
+    local ent_r = GetEntityRadius(inst)
+    local align_lz = GetSafeAlignHalfWidth(ent_r)
+
+    -- 情形 1：动物已在桥面上 -> 沿桥面朝远离追赶者的一端逃离
+    local on_b = BridgeManager.GetBridgeAtPoint(x, z, 0.35, BridgeManager.CORRIDOR_HALF_WIDTH, true)
+    if on_b then
+        local hda = (hp.x - on_b.end_ax) * (hp.x - on_b.end_ax) + (hp.z - on_b.end_az) * (hp.z - on_b.end_az)
+        local hdb = (hp.x - on_b.end_bx) * (hp.x - on_b.end_bx) + (hp.z - on_b.end_bz) * (hp.z - on_b.end_bz)
+        local dir = (hdb >= hda) and 1 or -1
+        local entry_x = (dir == 1) and on_b.end_ax or on_b.end_bx
+        local entry_z = (dir == 1) and on_b.end_az or on_b.end_bz
+        local exit_x = (dir == 1) and on_b.end_bx or on_b.end_ax
+        local exit_z = (dir == 1) and on_b.end_bz or on_b.end_az
+
+        local lx = (x - on_b.cx) * on_b.ux + (z - on_b.cz) * on_b.uz
+        local lz = -(x - on_b.cx) * on_b.uz + (z - on_b.cz) * on_b.ux
+        local s = lx * dir
+
+        -- 若已经跑下对岸出口踏上陆地，交还给原版 RunAway 自由逃窜
+        if s >= on_b.half_len - 0.50 and BridgeManager.IsLandAt(x, z) then
+            return nil
+        end
+        if s < -on_b.water_len * 0.5 and ABS(lz) > align_lz then
+            return inst:GetAngleToPoint(entry_x, 0, entry_z)
+        end
+        return inst:GetAngleToPoint(exit_x, 0, exit_z)
+    end
+
+    -- 情形 2：动物位于近岸桥头 5 格内且被玩家朝桥方向驱赶 -> 顺势引导上桥过岸
+    local best_dist_sq = 25.0 -- 5.0^2
+    local best_tx, best_tz = nil, nil
+
+    for i = 1, awake_count do
+        local b = awake_list[i]
+        if b.inst:IsValid() then
+            for side = 1, 2 do
+                local dir = (side == 1) and 1 or -1
+                local ex = (side == 1) and b.end_ax or b.end_bx
+                local ez = (side == 1) and b.end_az or b.end_bz
+                local ox = (side == 1) and b.end_bx or b.end_ax
+                local oz = (side == 1) and b.end_bz or b.end_az
+                local dsq = (x - ex) * (x - ex) + (z - ez) * (z - ez)
+                if dsq < best_dist_sq then
+                    local dot = away_dx * (b.ux * dir) + away_dz * (b.uz * dir)
+                    if dot >= 0.45 and not SegmentIntersectsGap(x, z, ex, ez) then
+                        best_dist_sq = dsq
+                        local lx = (x - b.cx) * b.ux + (z - b.cz) * b.uz
+                        local lz = -(x - b.cx) * b.uz + (z - b.cz) * b.ux
+                        if lx * dir >= -b.half_len - 0.55 and ABS(lz) <= align_lz then
+                            best_tx, best_tz = ox, oz
+                        else
+                            best_tx, best_tz = ex, ez
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if best_tx and best_tz then
+        return inst:GetAngleToPoint(best_tx, 0, best_tz)
+    end
+    return nil
+end
+
+-- 为 Wander 游荡行为提供桥面离桥引导（防止动物停在桥上时 8 方向全败而对着护栏乱撞）
+function BridgeManager.TryBridgeWander(wander_self)
+    if awake_count == 0 or not wander_self or wander_self.walking then
+        return false
+    end
+    local inst = wander_self.inst
+    if not inst or not inst:IsValid() or not inst.Transform or not inst.components.locomotor then
+        return false
+    end
+    if not BridgeManager.CanEntityUseBridge(inst) then
+        return false
+    end
+    if wander_self.IsFarFromHome and wander_self:IsFarFromHome() then
+        -- 远离巢穴/羊群/舔盐块时原版直接调 GoToPoint(homepos)，已由 TryBuildBridgePath 完美路由
+        return false
+    end
+
+    local x, _, z = inst.Transform:GetWorldPosition()
+    if x < awake_min_x or x > awake_max_x or z < awake_min_z or z > awake_max_z then
+        return false
+    end
+
+    local b = BridgeManager.GetBridgeAtPoint(x, z, 0.15, BridgeManager.CORRIDOR_HALF_WIDTH, true)
+    if not b then
+        return false
+    end
+
+    -- 若动物已站在桥头真实陆地上，交还给原版 Wander 自由活动，不强行拉回桥头中心
+    local lx = (x - b.cx) * b.ux + (z - b.cz) * b.uz
+    if BridgeManager.IsLandAt(x, z) and ABS(lx) >= b.half_len - 0.65 then
+        return false
+    end
+
+    local dir
+    local home = wander_self.GetHomePos and wander_self:GetHomePos() or nil
+    if home and home.x and home.z then
+        local da = (home.x - b.end_ax) * (home.x - b.end_ax) + (home.z - b.end_az) * (home.z - b.end_az)
+        local db = (home.x - b.end_bx) * (home.x - b.end_bx) + (home.z - b.end_bz) * (home.z - b.end_bz)
+        dir = (db < da) and 1 or -1
+    else
+        dir = (lx >= 0) and 1 or -1
+    end
+
+    local tx = (dir == 1) and b.end_bx or b.end_ax
+    local tz = (dir == 1) and b.end_bz or b.end_az
+    local step_out_x = tx + b.ux * dir * 0.65
+    local step_out_z = tz + b.uz * dir * 0.65
+    if BridgeManager.IsLandAt(step_out_x, step_out_z) then
+        tx, tz = step_out_x, step_out_z
+    end
+
+    wander_self.walking = true
+    wander_self.far_from_home = false
+    inst.components.locomotor:GoToPoint(Vector3(tx, 0, tz))
+    local times = wander_self.times
+    local dur = (times and times.minwalktime or 2) + math.random() * (times and times.randwalktime or 3)
+    wander_self:Wait(dur)
+    return true
 end
 
 function BridgeManager.ResolveSpeedMultiplier(fast_default)

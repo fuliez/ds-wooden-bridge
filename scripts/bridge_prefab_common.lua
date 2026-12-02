@@ -15,12 +15,16 @@ local CEIL = math.ceil
 local FLOOR = math.floor
 
 -- 护栏物理碰撞体参数：
--- r = 0.55, step = 0.98 -> 相邻圆心距 0.98 < 2*0.55，重叠弦半宽 ~0.25，实体绝对无法漏出；
--- 中心外移至 CORRIDOR_HALF_WIDTH + 0.53，内侧净通行宽仍严格保持 ~2.48 单位，但物理体数量立减 ~45%！
-local RAIL_RADIUS = 0.55
-local RAIL_STEP = 0.98
-local RAIL_Z = BridgeManager.CORRIDOR_HALF_WIDTH + 0.53
+-- r = 0.50, step = 0.88 -> 相邻圆心距 0.88 < 2*0.50，重叠弦半宽 ~0.24，实体绝对无法漏出；
+-- RAIL_Z = GUARDRAIL_INNER_HALF_WIDTH (1.58) + 0.50 = 2.08 -> 内侧净半宽 1.58（总净宽 3.16）：
+--   · 玩家/猪人/牛 (R=0.50): 中心可移至 ±1.08，紧贴 ±1.34 视觉扶手且脚底不悬水；
+--   · 大象 (R=0.75): 中心余量 ±0.83；伏特羊/石虾/麋鹿鹅 (R=1.00): 中心余量 ±0.58（较旧版提升 2.6 倍）；
+--   · 熊獾/发条战车 (R=1.50) 与座狼 (R=2.00): 被护栏与最大半径限制自然阻挡。
+local RAIL_RADIUS = 0.50
+local RAIL_STEP = 0.88
+local RAIL_Z = BridgeManager.GUARDRAIL_INNER_HALF_WIDTH + RAIL_RADIUS
 
+local BRIDGE_SCAN_INTERVAL = 0.10 -- 唤醒桥低频巡检间隔（仅在屏内存在唤醒桥时运行，离屏休眠即销毁）
 local PLACER_SOLVE_INTERVAL = 0.045 -- 预览射线求解节流 (~22Hz)，拖动顺滑且大幅降低 CPU 占用
 
 local BridgePrefabCommon = {}
@@ -254,7 +258,9 @@ local function EnsureRailingsBuilt(inst)
     local px = -uz
     local pz = ux
 
-    local rail_half_span = (cfg.water_len or 3.3) * 0.5 + 0.35
+    -- 护栏精确覆盖水面/深渊段，不再向陆地引桥深伸 0.35 形成窄卡口，
+    -- 首尾球体自然圆弧面在岸线处可顺滑导流大半径动物（如伏特羊）向中轴靠拢
+    local rail_half_span = MAX(0.5, (cfg.water_len or 3.3) * 0.5 + 0.05)
     local count = MAX(2, CEIL((rail_half_span * 2.0) / RAIL_STEP))
     local railings = {}
     local n = 0
@@ -374,6 +380,22 @@ function BridgePrefabCommon.MakeBridgeFn(spec)
         inst:Remove()
     end
 
+    local function StopBridgeScanTask(inst)
+        if inst._wb_scan_task then
+            inst._wb_scan_task:Cancel()
+            inst._wb_scan_task = nil
+        end
+    end
+
+    local function StartBridgeScanTask(inst)
+        StopBridgeScanTask(inst)
+        inst._wb_scan_task = inst:DoPeriodicTask(BRIDGE_SCAN_INTERVAL, function()
+            if inst:IsValid() then
+                BridgeManager.ScanEntitiesNearBridge(inst)
+            end
+        end)
+    end
+
     local function ConfigureSpan(inst, span_data)
         local cx = span_data.cx
         local cz = span_data.cz
@@ -392,10 +414,20 @@ function BridgePrefabCommon.MakeBridgeFn(spec)
 
         UpdateBridgeVisuals(inst, spec, cx, cz, angle, total_len, water_len, false)
         ClearRailings(inst)
+        BridgeManager.RegisterBridge(inst, inst._wb_cfg)
         if not inst:IsAsleep() then
             EnsureRailingsBuilt(inst)
+            BridgeManager.ScanEntitiesNearBridge(inst)
+            StartBridgeScanTask(inst)
+            -- 读档时动物实体可能在桥梁之后同帧完成加载，次帧再兜底巡检一次
+            inst:DoTaskInTime(0, function()
+                if inst:IsValid() and not inst:IsAsleep() then
+                    BridgeManager.ScanEntitiesNearBridge(inst)
+                end
+            end)
+        else
+            StopBridgeScanTask(inst)
         end
-        BridgeManager.RegisterBridge(inst, inst._wb_cfg)
     end
 
     local function OnSave(inst, data)
@@ -428,6 +460,7 @@ function BridgePrefabCommon.MakeBridgeFn(spec)
     end
 
     local function OnEntitySleep(inst)
+        StopBridgeScanTask(inst)
         BridgeManager.SetBridgeAwake(inst, false)
         ClearRailings(inst)
     end
@@ -435,13 +468,12 @@ function BridgePrefabCommon.MakeBridgeFn(spec)
     local function OnEntityWake(inst)
         EnsureRailingsBuilt(inst)
         BridgeManager.SetBridgeAwake(inst, true)
-        local player = GetPlayer()
-        if player then
-            BridgeManager.UpdateEntityBridgeState(player)
-        end
+        BridgeManager.ScanEntitiesNearBridge(inst)
+        StartBridgeScanTask(inst)
     end
 
     local function OnRemoveEntity(inst)
+        StopBridgeScanTask(inst)
         ClearAllBridgeParts(inst)
         BridgeManager.UnregisterBridge(inst)
     end
